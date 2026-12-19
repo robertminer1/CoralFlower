@@ -1,0 +1,27 @@
+name: Chord performance host tests
+
+on:
+  push:
+    branches:
+      - feature/chord-performance-engine
+  pull_request:
+    paths:
+      - 'firmware/src/cf_performance.*'
+      - 'firmware/src/cf_theory.*'
+      - 'tests/cf_performance_test.c'
+      - '.github/workflows/chord-performance-tests.yml'
+
+jobs:
+  performance-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host test
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -Ifirmware/src \
+            tests/cf_performance_test.c \
+            firmware/src/cf_performance.c \
+            firmware/src/cf_theory.c \
+            -o /tmp/cf_performance_test
+      - name: Run host test
+        run: /tmp/cf_performance_test
