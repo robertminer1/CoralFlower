@@ -173,6 +173,7 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 /* ------------------------------------------------- the instrument --- */
 #include "cf_theory.c"
 #include "cf_chord.c"
+#include "cf_performance.c"              /* pure Launchkey harmony/voicing model (not yet active in MIDI routing) */
 #include "cf_play.c"
 #include "cf_out.c"
 #include "cf_fxq.c"                       /* mix_block: the player, the mix, the effects one block behind */
