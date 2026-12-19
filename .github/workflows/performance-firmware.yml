@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Development firmware builds for the Launchkey/CME performance initiative.
+# Unlike release.yml, this never publishes a release or writes repository content.
+name: Performance firmware preview
+
+on:
+  push:
+    branches: [feature/chord-performance-engine]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHON_VERSION: "3.11"
+      PILLOW_VERSION: "11.1.0"
+      FONTTOOLS_VERSION: "4.66.1"
+      JIELI_TOOLCHAIN: ${{ github.workspace }}/.jieli/toolchain
+      AC79_SDK: ${{ github.workspace }}/tools/sdk
+      CF_EVENT_DIAG: "0"
+    steps:
+      - name: Check out the requested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned build dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --only-binary=Pillow \
+            "Pillow==$PILLOW_VERSION" "fonttools==$FONTTOOLS_VERSION"
+          if ! python3 -c 'from PIL import features; import sys; sys.exit(0 if features.check("raqm") else 1)'; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends libfribidi0
+          fi
+          python3 -c 'from PIL import features; assert features.check("raqm"), "Pillow requires libraqm"'
+
+      - name: Cache JieLi Linux toolchain
+        id: toolchain-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .jieli
+          key: coralflower-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/get_toolchain.sh') }}
+
+      - name: Download JieLi Linux toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        run: sh tools/get_toolchain.sh "$GITHUB_WORKSPACE/.jieli"
+
+      - name: Verify toolchain and vendored SDK
+        run: |
+          set -euo pipefail
+          "$JIELI_TOOLCHAIN/pi32v2/bin/clang" --version | head -1
+          python3 - <<'PY'
+          import ast, hashlib, os
+          from pathlib import Path
+          tree = ast.parse(Path("tools/build.py").read_text(encoding="utf-8"))
+          want = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                      and any(getattr(t, "id", "") == "SDK_SHA256" for t in n.targets))
+          root = Path(os.environ["AC79_SDK"]) / "cpu" / "wl82" / "tools"
+          for rel, sha in want.items():
+              p = root / rel
+              assert p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == sha, f"SDK mismatch: {rel}"
+              print(f"Verified SDK: {rel}")
+          PY
+
+      - name: Build flashable firmware
+        run: |
+          set -euo pipefail
+          ulimit -n 8192 || true
+          ./build.sh
+          test -s build/coralflower.fwsc
+          test -s build/coralflower.bin
+          mkdir -p build/preview
+          cp build/coralflower.fwsc build/preview/
+          cp build/coralflower.bin build/preview/
+          (cd build/preview && sha256sum coralflower.fwsc coralflower.bin > SHA256SUMS)
+          {
+            echo "Source commit: $GITHUB_SHA"
+            echo "Branch: $GITHUB_REF_NAME"
+            echo "Package: coralflower.fwsc"
+            echo "Package identity: FM-1_930"
+            echo "Development firmware: no hardware validation or release attestation."
+          } > build/preview/BUILD_INFO.txt
+          ls -lh build/preview
+
+      - name: Upload downloadable firmware artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: coralflower-performance-${{ github.run_number }}-${{ github.sha }}
+          path: build/preview/
+          if-no-files-found: error
+          retention-days: 30
